@@ -22,7 +22,7 @@ RUN rm -f target/release/hwh-rs-bot target/release/deps/hwh_rs_bot* && \
     cp target/release/hwh-rs-bot /usr/local/bin/hwh-rs-bot
 
 
-FROM debian:13.7-slim
+FROM debian:13.8-slim
 
 ARG  USER_ID="10000"
 ARG  GROUP_ID="10001"
