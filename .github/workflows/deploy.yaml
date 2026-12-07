@@ -49,6 +49,8 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           tags: ghcr.io/yngyu/hwh-rs-bot:${{ github.sha }}-${{ matrix.arch }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=build-${{ matrix.arch }}
           provenance: 'false'
 
   create-multiarch-manifests:

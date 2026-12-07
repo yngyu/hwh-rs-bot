@@ -9,6 +9,7 @@ jobs:
         steps:
             - uses: actions/checkout@v7
             - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
             - run:  cargo build
     
     lint:
@@ -17,6 +18,9 @@ jobs:
         steps:
             - uses: actions/checkout@v7
             - uses: dtolnay/rust-toolchain@stable
+            - uses: Swatinem/rust-cache@v2
+              with:
+                key: clippy
             - run:  cargo clippy
 
     format:

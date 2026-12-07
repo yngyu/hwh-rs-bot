@@ -4,14 +4,22 @@ ARG  WORKDIR="/usr/src/hwh-rs-bot"
 
 WORKDIR ${WORKDIR}
 
-COPY . .
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake=* \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && \
+    cargo build --release --locked && \
+    rm -rf src
+
+COPY src ./src
+
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN cargo install --locked --path .
+RUN rm -f target/release/hwh-rs-bot target/release/deps/hwh_rs_bot* && \
+    cargo build --release --locked && \
+    cp target/release/hwh-rs-bot /usr/local/bin/hwh-rs-bot
 
 
 FROM debian:13.7-slim
@@ -20,7 +28,7 @@ ARG  USER_ID="10000"
 ARG  GROUP_ID="10001"
 ARG  USER_NAME="user"
 
-COPY --from=builder /usr/local/cargo/bin/hwh-rs-bot /usr/local/bin/hwh-rs-bot
+COPY --from=builder /usr/local/bin/hwh-rs-bot /usr/local/bin/hwh-rs-bot
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev=* \
