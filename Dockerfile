@@ -17,7 +17,8 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && \
 COPY src ./src
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN rm -f target/release/hwh-rs-bot target/release/deps/hwh_rs_bot* && \
+RUN rm -rf target/release/.fingerprint/hwh-rs-bot-* target/release/deps/hwh-rs-bot* target/release/deps/hwh_rs_bot* target/release/hwh-rs-bot && \
+    touch src/main.rs && \
     cargo build --release --locked && \
     cp target/release/hwh-rs-bot /usr/local/bin/hwh-rs-bot
 
