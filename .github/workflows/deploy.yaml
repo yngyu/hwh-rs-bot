@@ -58,6 +58,7 @@ jobs:
     permissions:
       contents: 'read'
       id-token: 'write'
+      packages: 'write'
 
     steps:
         - name: Check out
@@ -78,11 +79,12 @@ jobs:
             password: '${{ steps.auth.outputs.access_token }}'
             registry: '${{ env.GAR_LOCATION }}-docker.pkg.dev'
 
-        - name: Log in to Docker Hub
+        - name: Log in to GHCR
           uses: docker/login-action@v4
           with:
-            username: '${{ vars.DOCKERHUB_USERNAME }}'
-            password: '${{ secrets.DOCKERHUB_TOKEN }}'
+            registry: ghcr.io
+            username: ${{ github.actor }}
+            password: ${{ secrets.GITHUB_TOKEN }}
 
         - name: Set up Docker Buildx
           uses: docker/setup-buildx-action@v4
@@ -96,7 +98,8 @@ jobs:
             platforms: linux/${{ matrix.arch }}
             tags: |
               ${{ env.GAR_LOCATION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE }}/${{ env.IMAGE }}:${{ github.sha }}-${{ matrix.arch }}
-              yngyu/hwh-rs-bot:${{ github.sha }}-${{ matrix.arch }}
+              ghcr.io/yngyu/hwh-rs-bot:${{ github.sha }}-${{ matrix.arch }}
+            labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
             provenance: 'false'
 
   create-multiarch-manifests:
@@ -107,6 +110,7 @@ jobs:
     permissions:
       contents: 'read'
       id-token: 'write'
+      packages: 'write'
 
     steps:
       - name: Google Auth
@@ -124,11 +128,12 @@ jobs:
           password: '${{ steps.auth.outputs.access_token }}'
           registry: '${{ env.GAR_LOCATION }}-docker.pkg.dev'
 
-      - name: Log in to Docker Hub
+      - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
-          username: '${{ vars.DOCKERHUB_USERNAME }}'
-          password: '${{ secrets.DOCKERHUB_TOKEN }}'
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create and push GAR manifest
         env:
@@ -144,10 +149,10 @@ jobs:
 
           docker manifest push "${MANIFEST_SHA}"
 
-      - name: Create and push Docker Hub manifest
+      - name: Create and push GHCR manifest
         run: |
-          docker manifest create yngyu/hwh-rs-bot:latest \
-            --amend yngyu/hwh-rs-bot:${{ github.sha }}-amd64 \
-            --amend yngyu/hwh-rs-bot:${{ github.sha }}-arm64
+          docker manifest create ghcr.io/yngyu/hwh-rs-bot:latest \
+            --amend ghcr.io/yngyu/hwh-rs-bot:${{ github.sha }}-amd64 \
+            --amend ghcr.io/yngyu/hwh-rs-bot:${{ github.sha }}-arm64
 
-          docker manifest push yngyu/hwh-rs-bot:latest
+          docker manifest push ghcr.io/yngyu/hwh-rs-bot:latest
