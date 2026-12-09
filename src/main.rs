@@ -53,9 +53,7 @@ async fn main() {
         ],
         // The global error handler for all error cases that may occur
         on_error: |error| Box::pin(on_error(error)),
-        event_handler: |ctx, event, framework, data| {
-            Box::pin(event_handler(ctx, event, framework, data))
-        },
+        event_handler: |framework, event| Box::pin(event_handler(framework, event)),
         ..Default::default()
     };
 
@@ -91,13 +89,15 @@ async fn main() {
 }
 
 async fn event_handler(
-    ctx: &serenity::Context,
+    framework: poise::FrameworkContext<'_, Data, Error>,
     event: &serenity::FullEvent,
-    _framework: poise::FrameworkContext<'_, Data, Error>,
-    data: &Data,
 ) -> Result<(), Error> {
     if let serenity::FullEvent::Message { new_message } = event {
-        data.voice.on_message(ctx, new_message).await?;
+        framework
+            .user_data
+            .voice
+            .on_message(framework.serenity_context, new_message)
+            .await?;
     }
 
     Ok(())
