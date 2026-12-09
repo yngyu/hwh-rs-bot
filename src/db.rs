@@ -26,7 +26,7 @@ impl Db {
         let speaker = self.speaker_coll.find_one(filter).await?;
 
         match speaker {
-            Some(speaker) => Ok(Some(speaker.get_i32("speaker_id")? as u8)),
+            Some(speaker) => Ok(Some(u8::try_from(speaker.get_i32("speaker_id")?)?)),
             None => Ok(None),
         }
     }

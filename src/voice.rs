@@ -18,7 +18,8 @@ const DEFAULT_SPEAKER_ID: u8 = 8;
 pub struct Voice {
     http_client: Arc<reqwest::Client>,
     voicevox_api_url: String,
-    subscribgin_chanel_id: serenity::ChannelId,
+    subscribing_channel_id: serenity::ChannelId,
+    url_pattern: Regex,
     db: Arc<Db>,
     speakers_info: OnceCell<BTreeMap<u8, String>>,
 }
@@ -27,7 +28,8 @@ pub fn build_voice(http_client: Arc<reqwest::Client>, db: Arc<Db>) -> Result<Voi
     Ok(Voice {
         http_client,
         voicevox_api_url: var("VOICEVOX_API_URL")?,
-        subscribgin_chanel_id: serenity::ChannelId::new(var("SUBSCRIBING_CHANNEL_ID")?.parse()?),
+        subscribing_channel_id: serenity::ChannelId::new(var("SUBSCRIBING_CHANNEL_ID")?.parse()?),
+        url_pattern: Regex::new("https?://")?,
         db,
         speakers_info: OnceCell::new(),
     })
@@ -35,14 +37,17 @@ pub fn build_voice(http_client: Arc<reqwest::Client>, db: Arc<Db>) -> Result<Voi
 
 impl Voice {
     pub async fn connect_vc(&self, ctx: Context<'_>) -> Result<(), Error> {
-        let (guild_id, channel_id) = {
-            let guild = ctx.guild().expect("failed to get guild id");
+        let Some((guild_id, channel_id)) = ctx.guild().map(|guild| {
             let channel_id = guild
                 .voice_states
                 .get(&ctx.author().id)
                 .and_then(|voice_state| voice_state.channel_id);
 
             (guild.id, channel_id)
+        }) else {
+            let _ = ctx.reply("This command can only be used in a server").await;
+
+            return Ok(());
         };
 
         let connect_to = match channel_id {
@@ -59,23 +64,27 @@ impl Voice {
             .expect("Songbird Voice client placed in at initialisation.")
             .clone();
 
-        let _ = manager.join(guild_id, connect_to).await;
+        let handler_lock = match manager.join(guild_id, connect_to).await {
+            Ok(handler_lock) => handler_lock,
+            Err(e) => {
+                let _ = ctx.reply("Failed to connect to vc").await;
+                return Err(e.into());
+            }
+        };
         let _ = ctx.reply("connected").await;
 
-        if let Some(handler_lock) = manager.get(guild_id) {
-            self.play_phrase(
-                handler_lock,
-                &ctx.author().id,
-                &CONNECTED_MESSAGE.to_owned(),
-            )
+        self.play_phrase(handler_lock, &ctx.author().id, CONNECTED_MESSAGE)
             .await?;
-        }
 
         Ok(())
     }
 
     pub async fn disconnect_vc(&self, ctx: Context<'_>) -> Result<(), Error> {
-        let guild_id = ctx.guild_id().expect("failed to get guild id");
+        let Some(guild_id) = ctx.guild_id() else {
+            let _ = ctx.reply("This command can only be used in a server").await;
+
+            return Ok(());
+        };
 
         let manager = songbird::get(ctx.serenity_context())
             .await
@@ -85,9 +94,9 @@ impl Voice {
         if manager.get(guild_id).is_some() {
             if (manager.remove(guild_id).await).is_err() {
                 let _ = ctx.reply("Failed to leave vc").await;
+            } else {
+                let _ = ctx.reply("disconnected").await;
             }
-
-            let _ = ctx.reply("disconnected").await;
         } else {
             let _ = ctx.reply("Not in a voice channel").await;
         }
@@ -100,25 +109,27 @@ impl Voice {
         ctx: &serenity::Context,
         message: &serenity::Message,
     ) -> Result<(), Error> {
-        if message.channel_id != self.subscribgin_chanel_id {
+        if message.channel_id != self.subscribing_channel_id {
             return Ok(());
         }
-
-        let url_pattern = Regex::new("https?://").expect("invalid as regex string");
 
         if message.author.bot
             || message.content.chars().count() > MESSAGE_READ_MAX_LENGTH
-            || url_pattern.is_match(&message.content)
+            || self.url_pattern.is_match(&message.content)
         {
             return Ok(());
         }
+
+        let Some(guild_id) = message.guild_id else {
+            return Ok(());
+        };
 
         let manager = songbird::get(ctx)
             .await
             .expect("Songbird Voice client placed in at initialisation.")
             .clone();
 
-        if let Some(handler_lock) = manager.get(message.guild_id.expect("failed to get guild id")) {
+        if let Some(handler_lock) = manager.get(guild_id) {
             // in vc
             self.play_phrase(handler_lock, &message.author.id, &message.content)
                 .await?;
@@ -132,7 +143,7 @@ impl Voice {
         &self,
         handler_lock: Arc<Mutex<Call>>,
         user_id: &UserId,
-        text: &String,
+        text: &str,
     ) -> Result<TrackHandle, Error> {
         let speaker_id = self.get_vc(user_id.get()).await?;
         let text = form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
@@ -147,13 +158,11 @@ impl Voice {
             .post(audio_query_url)
             .send()
             .await?
+            .error_for_status()?
             .text()
             .await?;
 
-        let synthesis_url = format!(
-            "{}/synthesis?&speaker={}",
-            self.voicevox_api_url, speaker_id
-        );
+        let synthesis_url = format!("{}/synthesis?speaker={}", self.voicevox_api_url, speaker_id);
         let audio: Input = self
             .http_client
             .post(synthesis_url)
@@ -161,6 +170,7 @@ impl Voice {
             .body(audio_query)
             .send()
             .await?
+            .error_for_status()?
             .bytes()
             .await?
             .into();
@@ -174,10 +184,11 @@ impl Voice {
         let user_id = ctx.author().id.get();
         let speaker_id = self.get_vc(user_id).await?;
         let speakers = self.get_vcs().await?;
-        let speaker = speakers
-            .get(&speaker_id)
-            .expect("Failed to get current speaker")
-            .to_string();
+        let Some(speaker) = speakers.get(&speaker_id) else {
+            ctx.reply(format!("Unknown speaker id: {speaker_id}"))
+                .await?;
+            return Ok(());
+        };
 
         ctx.reply(speaker).await?;
 
@@ -225,45 +236,44 @@ impl Voice {
                     .get(speakers_query_url)
                     .send()
                     .await?
+                    .error_for_status()?
                     .text()
                     .await?;
 
                 let speakers: json::Value = json::from_str(&speakers_str)?;
-                let speakers = speakers.as_array().expect("failed to parse speakers");
+                let speakers = speakers
+                    .as_array()
+                    .ok_or("failed to parse speakers: expected JSON array")?;
 
                 let mut speakers_info: BTreeMap<u8, String> = BTreeMap::new();
 
-                speakers.iter().for_each(|speaker| {
+                for speaker in speakers {
                     let name = speaker
                         .get("name")
-                        .expect("failed to parse name")
-                        .as_str()
-                        .expect("failed to parse name");
+                        .and_then(|v| v.as_str())
+                        .ok_or("failed to parse speaker name")?;
 
-                    speaker
+                    let styles = speaker
                         .get("styles")
-                        .expect("failed to parse styles")
-                        .as_array()
-                        .expect("failed to parse styles")
-                        .iter()
-                        .for_each(|style| {
-                            let style_name = style
-                                .get("name")
-                                .expect("failed to parse name")
-                                .as_str()
-                                .expect("failed to parse name");
-                            let style_id = style
-                                .get("id")
-                                .expect("failed to parse id")
-                                .as_u64()
-                                .expect("failed to parse id")
-                                as u8;
+                        .and_then(|v| v.as_array())
+                        .ok_or("failed to parse speaker styles")?;
 
-                            speakers_info
-                                .entry(style_id)
-                                .or_insert(format!("{} - {}", name, style_name));
-                        });
-                });
+                    for style in styles {
+                        let style_name = style
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .ok_or("failed to parse style name")?;
+                        let style_id_u64 = style
+                            .get("id")
+                            .and_then(|v| v.as_u64())
+                            .ok_or("failed to parse style id")?;
+                        let style_id = u8::try_from(style_id_u64)?;
+
+                        speakers_info
+                            .entry(style_id)
+                            .or_insert_with(|| format!("{name} - {style_name}"));
+                    }
+                }
 
                 Ok(speakers_info)
             })
@@ -285,13 +295,13 @@ impl Voice {
 }
 
 /// Connect to the voice channel the user is in
-#[poise::command(slash_command)]
+#[poise::command(slash_command, guild_only)]
 pub async fn connect_vc(ctx: Context<'_>) -> Result<(), Error> {
     ctx.data().voice.connect_vc(ctx).await
 }
 
 /// Disconnect from the voice channel
-#[poise::command(slash_command)]
+#[poise::command(slash_command, guild_only)]
 pub async fn disconnect_vc(ctx: Context<'_>) -> Result<(), Error> {
     ctx.data().voice.disconnect_vc(ctx).await
 }
@@ -303,20 +313,18 @@ pub async fn show_vc(ctx: Context<'_>) -> Result<(), Error> {
 }
 
 /// Autocomplete handler for the `id` parameter of `set_vc`
-async fn vc_autocomplete(
-    ctx: Context<'_>,
-    partial: &str,
-) -> impl Iterator<Item = serenity::AutocompleteChoice> {
+async fn vc_autocomplete(ctx: Context<'_>, partial: &str) -> serenity::CreateAutocompleteResponse {
     let choices = ctx
         .data()
         .voice
         .vc_autocomplete(partial)
         .await
-        .unwrap_or_default();
-
-    choices
+        .unwrap_or_default()
         .into_iter()
         .map(|(name, id)| serenity::AutocompleteChoice::new(name, id as u64))
+        .collect();
+
+    serenity::CreateAutocompleteResponse::new().set_choices(choices)
 }
 
 /// Set vc
