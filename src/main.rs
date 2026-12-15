@@ -38,6 +38,9 @@ async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
 #[tokio::main]
 async fn main() {
     env_logger::init();
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("Failed to install default rustls CryptoProvider");
 
     let http_client = Arc::new(reqwest::Client::new());
     let db = Arc::new(db::build_db().await.expect("Failed to connect to db"));

@@ -10,6 +10,10 @@ updates:
       dependencies:
         patterns:
           - "*"
+    ignore:
+      # songbird 0.6 depends on symphonia 0.5; bumping symphonia to 0.6 breaks Cargo feature unification for WAV playback.
+      - dependency-name: "symphonia"
+        versions: [">= 0.6.0"]
 
   - package-ecosystem: "docker"
     directory: "/"
