@@ -22,6 +22,7 @@ pub struct Voice {
     subscribing_channel_id: serenity::ChannelId,
     url_pattern: Regex,
     mention_pattern: Regex,
+    play_lock: Mutex<()>,
     db: Arc<Db>,
     speakers_info: OnceCell<BTreeMap<u8, String>>,
 }
@@ -33,6 +34,7 @@ pub fn build_voice(http_client: Arc<reqwest::Client>, db: Arc<Db>) -> Result<Voi
         subscribing_channel_id: serenity::ChannelId::new(var("SUBSCRIBING_CHANNEL_ID")?.parse()?),
         url_pattern: Regex::new("https?://")?,
         mention_pattern: Regex::new(MENTION_PATTERN)?,
+        play_lock: Mutex::new(()),
         db,
         speakers_info: OnceCell::new(),
     })
@@ -154,6 +156,8 @@ impl Voice {
         user_id: &UserId,
         text: &str,
     ) -> Result<TrackHandle, Error> {
+        let _play_guard = self.play_lock.lock().await;
+
         let speaker_id = self.get_vc(user_id.get()).await?;
         let text = form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
 
@@ -186,7 +190,7 @@ impl Voice {
 
         let mut handler = handler_lock.lock().await;
 
-        Ok(handler.play_input(audio))
+        Ok(handler.enqueue_input(audio).await)
     }
 
     pub async fn show_vc(&self, ctx: Context<'_>) -> Result<(), Error> {
@@ -414,5 +418,29 @@ mod tests {
             strip_mentions(&re, "メールは foo@example.com です"),
             "メールは foo@example.com です"
         );
+    }
+
+    #[tokio::test]
+    async fn enqueue_input_queues_tracks_sequentially() {
+        use songbird::Driver;
+
+        let mut driver = Driver::default();
+        let first = driver.enqueue_input(Vec::<u8>::new().into()).await;
+        let second = driver.enqueue_input(Vec::<u8>::new().into()).await;
+
+        assert_eq!(driver.queue().len(), 2);
+        assert_eq!(
+            driver.queue().current().map(|h| h.uuid()),
+            Some(first.uuid())
+        );
+        let queued: Vec<_> = driver
+            .queue()
+            .current_queue()
+            .into_iter()
+            .map(|h| h.uuid())
+            .collect();
+        assert_eq!(queued, vec![first.uuid(), second.uuid()]);
+
+        driver.queue().stop();
     }
 }
