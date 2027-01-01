@@ -14,12 +14,14 @@ use crate::{Context, Error};
 const MESSAGE_READ_MAX_LENGTH: usize = 1000;
 const CONNECTED_MESSAGE: &str = "お待たせ！";
 const DEFAULT_SPEAKER_ID: u8 = 8;
+const MENTION_PATTERN: &str = r"<@[!&]?\d+>";
 
 pub struct Voice {
     http_client: Arc<reqwest::Client>,
     voicevox_api_url: String,
     subscribing_channel_id: serenity::ChannelId,
     url_pattern: Regex,
+    mention_pattern: Regex,
     db: Arc<Db>,
     speakers_info: OnceCell<BTreeMap<u8, String>>,
 }
@@ -30,9 +32,14 @@ pub fn build_voice(http_client: Arc<reqwest::Client>, db: Arc<Db>) -> Result<Voi
         voicevox_api_url: var("VOICEVOX_API_URL")?,
         subscribing_channel_id: serenity::ChannelId::new(var("SUBSCRIBING_CHANNEL_ID")?.parse()?),
         url_pattern: Regex::new("https?://")?,
+        mention_pattern: Regex::new(MENTION_PATTERN)?,
         db,
         speakers_info: OnceCell::new(),
     })
+}
+
+fn strip_mentions(mention_pattern: &Regex, content: &str) -> String {
+    mention_pattern.replace_all(content, "").trim().to_owned()
 }
 
 impl Voice {
@@ -113,10 +120,12 @@ impl Voice {
             return Ok(());
         }
 
-        if message.author.bot
-            || message.content.chars().count() > MESSAGE_READ_MAX_LENGTH
-            || self.url_pattern.is_match(&message.content)
-        {
+        if message.author.bot || self.url_pattern.is_match(&message.content) {
+            return Ok(());
+        }
+
+        let content = strip_mentions(&self.mention_pattern, &message.content);
+        if content.is_empty() || content.chars().count() > MESSAGE_READ_MAX_LENGTH {
             return Ok(());
         }
 
@@ -131,7 +140,7 @@ impl Voice {
 
         if let Some(handler_lock) = manager.get(guild_id) {
             // in vc
-            self.play_phrase(handler_lock, &message.author.id, &message.content)
+            self.play_phrase(handler_lock, &message.author.id, &content)
                 .await?;
         }
 
@@ -336,4 +345,74 @@ pub async fn set_vc(
     id: u8,
 ) -> Result<(), Error> {
     ctx.data().voice.set_vc(ctx, id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mention_regex() -> Regex {
+        Regex::new(MENTION_PATTERN).expect("MENTION_PATTERN must be a valid regex")
+    }
+
+    #[test]
+    fn strip_mentions_removes_user_mention() {
+        let re = mention_regex();
+        assert_eq!(
+            strip_mentions(&re, "<@123456789012345678> こんにちは"),
+            "こんにちは"
+        );
+    }
+
+    #[test]
+    fn strip_mentions_removes_nickname_and_role_mentions() {
+        let re = mention_regex();
+        assert_eq!(
+            strip_mentions(&re, "<@!123456789012345678> おはよう"),
+            "おはよう"
+        );
+        assert_eq!(
+            strip_mentions(&re, "<@&987654321098765432> お知らせです"),
+            "お知らせです"
+        );
+    }
+
+    #[test]
+    fn strip_mentions_removes_multiple_mentions_in_various_positions() {
+        let re = mention_regex();
+        assert_eq!(
+            strip_mentions(
+                &re,
+                "<@111111111111111111> <@!222222222222222222> テスト <@333333333333333333>"
+            ),
+            "テスト"
+        );
+        assert_eq!(
+            strip_mentions(&re, "あした<@123456789012345678>よろしく"),
+            "あしたよろしく"
+        );
+    }
+
+    #[test]
+    fn strip_mentions_returns_empty_for_mention_only_messages() {
+        let re = mention_regex();
+        assert_eq!(strip_mentions(&re, "<@123456789012345678>"), "");
+        assert_eq!(
+            strip_mentions(&re, "  <@123456789012345678> <@!987654321098765432>  "),
+            ""
+        );
+    }
+
+    #[test]
+    fn strip_mentions_preserves_normal_text_and_non_mention_at_signs() {
+        let re = mention_regex();
+        assert_eq!(
+            strip_mentions(&re, "普通のメッセージ 12345"),
+            "普通のメッセージ 12345"
+        );
+        assert_eq!(
+            strip_mentions(&re, "メールは foo@example.com です"),
+            "メールは foo@example.com です"
+        );
+    }
 }
